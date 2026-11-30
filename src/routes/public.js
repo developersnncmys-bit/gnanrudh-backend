@@ -10,6 +10,7 @@ import { Piece } from '../models/Piece.js';
 import { Singleton } from '../models/Singleton.js';
 import { Coupon } from '../models/Coupon.js';
 import { Customer } from '../models/Customer.js';
+import { Article } from '../models/Article.js';
 import { validateCoupon } from '../coupons.js';
 import { asyncHandler } from '../middleware/asyncHandler.js';
 
@@ -179,6 +180,37 @@ publicRouter.post('/coupons/:code/validate', asyncHandler(async (req, res) => {
   const products = Object.fromEntries(prods.map((p) => [p._id, p]));
   const result = validateCoupon({ coupon: coupon.toObject(), customer, items, products });
   res.json(result);
+}));
+
+// Published journal articles for the storefront /blog page. Draft and
+// Scheduled rows the admin is still working on never leak — only
+// status:'Published'. Newest first, paginated against the same cap as
+// the product list. mapArticleToPost on the frontend expects the full
+// ServerArticle shape (title, slug, cover, body, date, seoDesc, type).
+publicRouter.get('/journal', asyncHandler(async (req, res) => {
+  const { limit, skip } = parsePublicPaging(req.query);
+  const filter = { status: 'Published' };
+  const [items, total] = await Promise.all([
+    Article.find(filter).sort({ date: -1, createdAt: -1 }).skip(skip).limit(limit).lean(),
+    Article.countDocuments(filter),
+  ]);
+  res.json({ items, total, limit, skip });
+}));
+
+// Single article by slug. 404 for anything the admin hasn't Published so
+// draft URLs can't be guessed from the storefront.
+publicRouter.get('/journal/by-slug/:slug', asyncHandler(async (req, res) => {
+  const item = await Article.findOne({ slug: req.params.slug, status: 'Published' }).lean();
+  if (!item) return res.status(404).json({ error: 'Not found' });
+  res.json(item);
+}));
+
+// Single article by _id — mirrors by-slug so the frontend's `get(id)`
+// helper has a public counterpart (used by the related-posts strip).
+publicRouter.get('/journal/:id', asyncHandler(async (req, res) => {
+  const item = await Article.findOne({ _id: req.params.id, status: 'Published' }).lean();
+  if (!item) return res.status(404).json({ error: 'Not found' });
+  res.json(item);
 }));
 
 // Single CMS page by exact name (e.g. "Privacy policy"). Substitutes policy
