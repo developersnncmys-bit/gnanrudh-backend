@@ -5,7 +5,7 @@ import { ShipEvent } from '../models/ShipEvent.js';
 import { Singleton } from '../models/Singleton.js';
 import { crudRouter } from './_crud.js';
 import { asyncHandler } from '../middleware/asyncHandler.js';
-import { reservePiecesForOrder, releasePiecesForOrder, shipPiecesForOrder } from './pieces.js';
+import { reservePiecesForOrder, releasePiecesForOrder, shipPiecesForOrder, expandItemsByQty } from './pieces.js';
 import { newForwardAwb } from '../awb.js';
 import { nextInvoiceNo, nextCnNo, formatInvoice, formatCreditNote } from '../invoicing.js';
 import { settingsReady } from '../validators.js';
@@ -418,7 +418,8 @@ ordersRouter.get('/stats/counts', asyncHandler(async (req, res) => {
 // customerPayment.js: create the order, try to reserve, roll back the
 // order on shortage. Mounted BEFORE `base` so it wins the POST / match.
 ordersRouter.post('/', asyncHandler(async (req, res) => {
-  const order = await Order.create(req.body);
+  const body = { ...req.body, items: expandItemsByQty(req.body?.items) };
+  const order = await Order.create(body);
   try {
     await reservePiecesForOrder(order, { by: byFromReq(req) });
   } catch (e) {

@@ -92,6 +92,16 @@ productsRouter.post('/bulk', asyncHandler(async (req, res) => {
     const qtyList = splitList(r.qty).map((q) => Math.max(0, parseInt(q, 10) || 0));
     const occasions = String(r.occasions || '').split('|').map((s) => s.trim()).filter(Boolean);
     const weave = String(r.weave || '').trim();
+    // HSN + GST are both optional on bulk import. Blank → stored as empty /
+    // undefined so computeGstRate falls back to the HSN-chapter default and
+    // Shiprocket skips the hsn field. Non-numeric HSN is dropped silently
+    // the same way `shiprocket.js` does on push, so a typo in the sheet
+    // can't produce an invalid API payload.
+    const hsnRaw = String(r.hsn || '').trim();
+    const hsn = /^\d{1,8}$/.test(hsnRaw) ? hsnRaw : '';
+    const gstRaw = r.gst;
+    const gstNum = gstRaw === undefined || gstRaw === '' || gstRaw === null ? null : Number(gstRaw);
+    const gst = Number.isFinite(gstNum) && gstNum >= 0 && gstNum <= 28 ? gstNum : null;
     const statusRaw = String(r.status || '').trim();
     // Default to Active so bulk-uploaded sarees appear on the storefront
     // immediately. Admins who want a staging buffer can still set the row
@@ -181,6 +191,8 @@ productsRouter.post('/bulk', asyncHandler(async (req, res) => {
             imageUrls: [],
             images: 0,
             status,
+            hsn: hsn || undefined,
+            gst: gst == null ? undefined : gst,
             created: new Date().toISOString().slice(0, 10),
           });
         } catch (err) {
@@ -286,6 +298,53 @@ productsRouter.patch('/bulk', asyncHandler(async (req, res) => {
   if (!Array.isArray(ids) || !ids.length || !status) return res.status(400).json({ error: 'ids[] and status required' });
   const result = await Product.updateMany({ _id: { $in: ids } }, { $set: { status } });
   res.json({ matched: result.matchedCount, modified: result.modifiedCount });
+}));
+
+// Bulk hard delete: POST /products/bulk-delete  { ids: [] }
+// Same cascade semantics as the single DELETE /:id override below — flips
+// every outstanding Piece to 'Written off' with a Movement audit row — but
+// collapsed into a handful of round-trips regardless of how many products
+// were selected. A 100-product bulk delete is one find for Products, one
+// find for outstanding Pieces, one insertMany for Movements, one
+// updateMany for Pieces, and one deleteMany for Products.
+productsRouter.post('/bulk-delete', asyncHandler(async (req, res) => {
+  const ids = Array.isArray(req.body?.ids) ? [...new Set(req.body.ids.map((x) => String(x)))] : [];
+  if (!ids.length) return res.status(400).json({ error: 'ids[] required' });
+  const products = await Product.find({ _id: { $in: ids } }).lean();
+  const foundIds = new Set(products.map((p) => p._id));
+  const notFound = ids.filter((id) => !foundIds.has(id));
+  if (!products.length) return res.json({ deleted: 0, piecesWrittenOff: 0, notFound });
+  const nameById = Object.fromEntries(products.map((p) => [p._id, p.name]));
+  const outstanding = await Piece.find({
+    pid: { $in: [...foundIds] },
+    status: { $in: ['In stock', 'Reserved', 'Packed'] },
+  }).lean();
+  const by = byFromReq(req);
+  const at = new Date().toISOString();
+  if (outstanding.length) {
+    const moves = await Promise.all(outstanding.map(async (piece) => ({
+      _id: await nextMoveId(),
+      code: piece._id, pid: piece.pid, vid: piece.vid,
+      from: piece.status, to: 'Written off',
+      note: `Product deleted: ${nameById[piece.pid] || piece.pid}`,
+      oid: null, by, at,
+    })));
+    try {
+      await Movement.insertMany(moves, { ordered: false });
+    } catch (err) {
+      console.warn('[products.bulkDelete] audit write partial failure:', err.message);
+    }
+    await Piece.updateMany(
+      { _id: { $in: outstanding.map((piece) => piece._id) } },
+      { $set: { status: 'Written off', oid: null, at } },
+    );
+  }
+  // Best-effort variant.stock resync per product so denormalised counters
+  // don't lag — failures are ignored because the Product row is about to
+  // be deleted anyway.
+  await Promise.all([...foundIds].map((pid) => syncProductStockFromPieces(pid).catch(() => {})));
+  const del = await Product.deleteMany({ _id: { $in: [...foundIds] } });
+  res.json({ deleted: del.deletedCount, piecesWrittenOff: outstanding.length, notFound });
 }));
 
 // INV-03: cascade-write off Pieces when a Product is deleted. Mounted

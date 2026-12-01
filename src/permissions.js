@@ -17,6 +17,7 @@ export const PERMISSIONS = Object.freeze({
   analytics: 'Analytics — sales, traffic and conversion charts.',
   insights: 'Product insights — per-SKU performance.',
   orders: 'Orders — view, update status, cancel, mark delivered, refund.',
+  pos: 'In-store sale — in-store counter checkout by barcode scan.',
   packing: 'Packing bench — scan pieces into packed orders.',
   returns: 'Returns — review, approve, mark refunded.',
   shipping: 'Shipping — rates, label pushes, tracking, NDR.',
@@ -33,6 +34,7 @@ export const PERMISSIONS = Object.freeze({
   storefront: 'Storefront pages — edit CMS pages, hero slides, home banners.',
   settings: 'Settings — store details, shipping, GST, returns policy.',
   team: 'Team — invite, edit, disable and remove admin users.',
+  reports: 'Reports — payments, website/store orders breakdown and inventory snapshot.',
 });
 
 const ALL_PERMISSIONS = Object.freeze(Object.keys(PERMISSIONS));
@@ -41,15 +43,15 @@ const ALL_PERMISSIONS = Object.freeze(Object.keys(PERMISSIONS));
 export const DEFAULT_ROLE_PERMISSIONS = Object.freeze({
   owner: ALL_PERMISSIONS,
   manager: Object.freeze([
-    'dashboard', 'analytics', 'insights',
-    'orders', 'packing', 'returns', 'shipping',
+    'dashboard', 'analytics', 'insights', 'reports',
+    'orders', 'pos', 'packing', 'returns', 'shipping',
     'products', 'categories', 'occasions', 'priceRanges', 'inventory', 'barcodes',
     'customers', 'reviews',
     'coupons', 'journal', 'storefront',
     'settings',
   ]),
   packer: Object.freeze([
-    'orders', 'packing', 'barcodes', 'inventory', 'products',
+    'orders', 'pos', 'packing', 'barcodes', 'inventory', 'products',
   ]),
   support: Object.freeze([
     'orders', 'returns', 'reviews', 'customers',

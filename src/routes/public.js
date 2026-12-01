@@ -216,6 +216,24 @@ publicRouter.get('/journal/:id', asyncHandler(async (req, res) => {
 // Single CMS page by exact name (e.g. "Privacy policy"). Substitutes policy
 // tokens from Settings — same behaviour as the admin GET — so the Returns
 // page stays in sync when the window or rules change. 404 when the page
+// Storefront reads the boutique address / phone / email from here so the
+// footer, invoices, Contact page, and any "visit us" block all stay in
+// sync with what the admin types into Settings → Store. No auth — the
+// same fields are already printed on every tax invoice, there's no secret
+// to protect. Kept to the display-ready fields only (name/address/phone/
+// email/site); gst, payments and shipping config stay admin-only.
+publicRouter.get('/settings/store', asyncHandler(async (req, res) => {
+  const settings = await Singleton.findById('settings').lean();
+  const store = settings?.data?.store || {};
+  res.json({
+    name: store.name || '',
+    address: store.address || '',
+    phone: store.phone || '',
+    email: store.email || '',
+    site: store.site || '',
+  });
+}));
+
 // has not been created yet.
 publicRouter.get('/pages/:name', asyncHandler(async (req, res) => {
   const p = await CmsPage.findOne({ name: req.params.name }).lean();

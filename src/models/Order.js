@@ -7,6 +7,11 @@ const OrderItemSchema = new mongoose.Schema({
   qty: { type: Number, default: 1 },
   price: Number,
   stitch: { type: mongoose.Schema.Types.Mixed, default: null },
+  // Specific piece attached to this line. Set by reservePiecesForOrder
+  // when a piece is claimed, or by the POS flow up-front so the backend
+  // reservation step honours the exact barcode the staff scanned instead
+  // of picking a different in-stock piece of the same vid.
+  piece: { type: String, default: null },
 }, { _id: false });
 
 const PaymentSchema = new mongoose.Schema({
@@ -27,6 +32,21 @@ const ShipSchema = new mongoose.Schema({
   slab: String,
   rate: Number,
   pin: { type: String, validate: optPincodeValidator },
+  // GST-06: full delivery address snapshot at the moment the order was
+  // placed. Previously only `pin` was stored, which meant invoices read a
+  // bare "—, —, 560098" line because the customer's legacy top-level
+  // city/state are blank for storefront-signup accounts. Snapshotting the
+  // whole address here also protects against the customer editing their
+  // address book later — an invoice is a point-in-time document and must
+  // not retroactively change. All fields optional for legacy / walk-in
+  // orders that don't collect them.
+  name: { type: String, default: '' },
+  phone: { type: String, default: '' },
+  line1: { type: String, default: '' },
+  line2: { type: String, default: '' },
+  city: { type: String, default: '' },
+  state: { type: String, default: '' },
+  country: { type: String, default: '' },
   etd: String,
   // SHIP-02: Shiprocket push state. Populated when an order lands on the
   // Shiprocket dashboard; stays null for in-store / phone / walk-in

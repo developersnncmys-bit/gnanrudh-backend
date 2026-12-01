@@ -5,7 +5,7 @@ import { Customer } from '../models/Customer.js';
 import { Singleton } from '../models/Singleton.js';
 import { asyncHandler } from '../middleware/asyncHandler.js';
 import { requireAuth } from '../middleware/auth.js';
-import { reservePiecesForOrder, releasePiecesForOrder } from './pieces.js';
+import { reservePiecesForOrder, releasePiecesForOrder, expandItemsByQty } from './pieces.js';
 import { newForwardAwb } from '../awb.js';
 import { pushOrderToShiprocket, shouldPushToShiprocket } from '../shipPush.js';
 import { nextInvoiceNo, formatInvoice } from '../invoicing.js';
@@ -214,7 +214,7 @@ customerPaymentRouter.post('/orders', requireAuth, requireCustomer, asyncHandler
     _id: newOrderId(),
     placed: new Date().toISOString(),
     cid: req.customer._id,
-    items: lines,
+    items: expandItemsByQty(lines),
     sub,
     coupon: body.coupon || null,
     discount,
@@ -229,6 +229,18 @@ customerPaymentRouter.post('/orders', requireAuth, requireCustomer, asyncHandler
     status: 'Payment pending',
     ship: {
       pin: String(address.pin),
+      // Snapshot the full address the storefront collected at checkout so
+      // the invoice reads properly (prior schema only kept `pin`, which
+      // left invoices rendering a bare pincode). Trim + default-blank
+      // every field so an old client that still only sends `pin` doesn't
+      // crash on undefined.
+      name: String(address.name || '').trim(),
+      phone: String(address.phone || '').trim(),
+      line1: String(address.line1 || '').trim(),
+      line2: String(address.line2 || '').trim(),
+      city: String(address.city || '').trim(),
+      state: String(address.state || '').trim(),
+      country: String(address.country || 'India').trim(),
       courier: null,
       awb: null,
     },

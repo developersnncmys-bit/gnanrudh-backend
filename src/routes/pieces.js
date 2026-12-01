@@ -498,4 +498,21 @@ piecesRouter.post('/order/:oid/ship', asyncHandler(async (req, res) => {
   res.json({ ok: true, shipped });
 }));
 
+// Splits any line with qty>1 into qty-many qty=1 lines so each unit
+// gets its own piece reservation, its own row on the Packing bench, and
+// its own `piece` barcode on the invoice. Called by the two places that
+// create orders (customerPayment.js + orders POST) BEFORE Order.create
+// runs, so the DB only ever stores 1-unit lines and reservePiecesForOrder
+// / packing render / ship endpoint all work naturally. Idempotent on
+// 1-qty inputs. Preserves field order and leaves `piece` null — the
+// reservation loop fills it in.
+export function expandItemsByQty(items) {
+  const out = [];
+  for (const it of items || []) {
+    const qty = Math.max(1, Math.floor(Number(it.qty) || 1));
+    for (let k = 0; k < qty; k += 1) out.push({ ...it, qty: 1 });
+  }
+  return out;
+}
+
 export { reservePiecesForOrder, releasePiecesForOrder, shipPiecesForOrder, recordMove, syncProductStockFromPieces };
