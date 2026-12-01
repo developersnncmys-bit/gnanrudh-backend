@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { Order } from '../models/Order.js';
+import { ShipEvent } from '../models/ShipEvent.js';
 import { Product } from '../models/Product.js';
 import { Customer } from '../models/Customer.js';
 import { Singleton } from '../models/Singleton.js';
@@ -293,6 +294,18 @@ customerPaymentRouter.get('/orders/:id', requireAuth, requireCustomer, asyncHand
   const o = await Order.findOne({ _id: req.params.id, cid: req.customer._id }).lean();
   if (!o) return res.status(404).json({ error: 'Order not found' });
   res.json(o);
+}));
+
+// GET /api/customer-auth/orders/:id/tracking — order + its shipping events,
+// scoped to the signed-in customer. Drives the storefront's /track-order
+// timeline. Events are sorted oldest-first so the UI can render them as a
+// vertical timeline without re-sorting. Keeps the ownership check so a
+// guessed order id from another customer returns 404 (same shape as /:id).
+customerPaymentRouter.get('/orders/:id/tracking', requireAuth, requireCustomer, asyncHandler(async (req, res) => {
+  const order = await Order.findOne({ _id: req.params.id, cid: req.customer._id }).lean();
+  if (!order) return res.status(404).json({ error: 'Order not found' });
+  const events = await ShipEvent.find({ oid: order._id }).sort({ at: 1 }).lean();
+  res.json({ order, events });
 }));
 
 // POST /api/customer-auth/orders/:id/cancel — customer-initiated cancel of
