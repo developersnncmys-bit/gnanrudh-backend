@@ -18,6 +18,10 @@ const ReturnSchema = new mongoose.Schema({
   windowDays: { type: Number, default: null },
   // RET-02: customer-uploaded evidence (URLs on the uploads host).
   photos: { type: [String], default: [] },
+  // RET-04: physical piece code scanned when the parcel was received back at
+  // the warehouse. Null for historical returns and for receives that bypassed
+  // the scan (damaged barcode → "Mark received without scan" fallback).
+  pieceCode: { type: String, default: null },
 }, { timestamps: true, _id: false });
 
 // PERF-01: compound index for status queue + chronological scan.

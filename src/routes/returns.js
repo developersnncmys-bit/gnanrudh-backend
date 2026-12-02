@@ -68,6 +68,92 @@ returnsRouter.get('/overdue-pickups', asyncHandler(async (req, res) => {
   res.json({ items, total: items.length });
 }));
 
+// RET-05: walk-in / in-store return intake. Customer brings the piece to the
+// counter — no reverse pickup needed. Scanning the barcode resolves the
+// order + customer; the Return is created already at `Received` so the
+// admin's existing Refund button on the return drawer takes it from there.
+// Return window is informational only (stored on the doc); the admin at the
+// counter is the gate, not the automated check.
+returnsRouter.post('/in-store', asyncHandler(async (req, res) => {
+  const body = req.body || {};
+  const rawCode = typeof body.pieceCode === 'string' ? body.pieceCode.trim() : '';
+  const pieceCode = rawCode ? rawCode.toUpperCase() : '';
+  const reason = String(body.reason || '').trim();
+  if (!pieceCode) return res.status(400).json({ error: 'Piece code is required' });
+  if (!reason) return res.status(400).json({ error: 'Reason is required' });
+
+  const piece = await Piece.findById(pieceCode);
+  if (!piece) return res.status(404).json({ error: `Piece ${pieceCode} not found` });
+  if (!['Sold', 'Shipped', 'Packed', 'Returned'].includes(piece.status)) {
+    return res.status(409).json({ error: `Piece ${pieceCode} is ${piece.status} — can only return something that was sold.` });
+  }
+  if (!piece.oid) return res.status(409).json({ error: `Piece ${pieceCode} is not linked to an order.` });
+
+  const order = await Order.findById(piece.oid);
+  if (!order) return res.status(404).json({ error: `Order ${piece.oid} (for this piece) not found` });
+
+  // Same duplicate-guard as the customer /refund-request route so a second
+  // click or a stale tab can't create parallel Returns against the same line.
+  const dup = await Return.findOne({
+    oid: order._id,
+    pid: piece.pid,
+    status: { $in: ['Requested', 'Pickup scheduled', 'Picked up', 'Received'] },
+  });
+  if (dup) return res.status(409).json({ error: 'A return for this order line is already in progress', return: dup.toObject() });
+
+  // Amount defaults to the line value when not provided; otherwise honour
+  // the admin's override but cap at the line value so a typo can't refund
+  // more than was paid for the item.
+  const line = order.items.find((it) => it.pid === piece.pid);
+  const lineValue = line ? (line.price || 0) * (line.qty || 1) : 0;
+  const requestedAmount = body.amount !== undefined && body.amount !== null && body.amount !== ''
+    ? Number(body.amount)
+    : lineValue;
+  if (!Number.isFinite(requestedAmount) || requestedAmount <= 0) {
+    return res.status(400).json({ error: 'Refund amount must be greater than zero' });
+  }
+  if (lineValue > 0 && requestedAmount > lineValue) {
+    return res.status(400).json({ error: `Refund amount ${requestedAmount} exceeds the line value ${lineValue}` });
+  }
+
+  const windowDays = await getReturnWindowDays();
+  const retId = `RT-${Date.now().toString(36).toUpperCase()}${Math.random().toString(36).slice(2, 4).toUpperCase()}`;
+  const doc = await Return.create({
+    _id: retId,
+    oid: order._id,
+    pid: piece.pid,
+    cid: order.cid,
+    reason,
+    requested: new Date().toISOString().slice(0, 10),
+    amount: requestedAmount,
+    status: 'Received',
+    deliveredAt: order.deliveredAt || null,
+    windowDays,
+    photos: [],
+    pieceCode: piece._id,
+  });
+
+  // Flip the piece Sold/Shipped/Packed → Returned so inventory + audit log
+  // reflect the handover immediately. The final Returned → In stock hop
+  // happens on the existing /refund endpoint when the admin processes the
+  // refund (same code path as the customer-initiated flow).
+  try {
+    if (piece.status !== 'Returned') {
+      const at = new Date().toISOString();
+      const from = piece.status;
+      piece.status = 'Returned'; piece.at = at;
+      await piece.save();
+      await Movement.create({
+        _id: `MV${Date.now()}${Math.floor(Math.random() * 1000)}`,
+        code: piece._id, pid: piece.pid, vid: piece.vid,
+        from, to: 'Returned', note: `Walk-in return ${retId} received at counter`, oid: piece.oid, by: 'Store', at,
+      });
+    }
+  } catch (e) { /* non-fatal */ }
+
+  res.status(201).json(doc.toObject());
+}));
+
 returnsRouter.post('/:id/approve', asyncHandler(async (req, res) => {
   const r = await Return.findById(req.params.id);
   if (!r) return res.status(404).json({ error: 'Return not found' });
@@ -89,8 +175,35 @@ returnsRouter.post('/:id/picked', asyncHandler(async (req, res) => {
 }));
 
 returnsRouter.post('/:id/received', asyncHandler(async (req, res) => {
-  const r = await Return.findByIdAndUpdate(req.params.id, { $set: { status: 'Received' } }, { new: true }).lean();
-  if (!r) return res.status(404).json({ error: 'Return not found' });
+  // RET-04: optional scanned piece code. When present, this identifies the
+  // exact physical piece that came back — we validate it belongs to this
+  // return's order + product before accepting, and persist the code on the
+  // Return so inspection + audit can trace which unit was handled.
+  const rawCode = typeof req.body?.pieceCode === 'string' ? req.body.pieceCode.trim() : '';
+  const pieceCode = rawCode ? rawCode.toUpperCase() : null;
+
+  const existing = await Return.findById(req.params.id);
+  if (!existing) return res.status(404).json({ error: 'Return not found' });
+
+  let targetPiece = null;
+  if (pieceCode) {
+    targetPiece = await Piece.findById(pieceCode);
+    if (!targetPiece) return res.status(404).json({ error: `Piece ${pieceCode} not found` });
+    if (targetPiece.oid !== existing.oid || targetPiece.pid !== existing.pid) {
+      return res.status(400).json({
+        error: `Piece ${pieceCode} does not belong to return ${existing._id} (expected order ${existing.oid}, product ${existing.pid}; got order ${targetPiece.oid || 'unassigned'}, product ${targetPiece.pid}).`,
+      });
+    }
+    if (!['Sold', 'Shipped', 'Packed', 'Returned'].includes(targetPiece.status)) {
+      return res.status(409).json({ error: `Piece ${pieceCode} is ${targetPiece.status} — expected one of Sold/Shipped/Packed.` });
+    }
+  }
+
+  existing.status = 'Received';
+  if (pieceCode) existing.pieceCode = pieceCode;
+  await existing.save();
+  const r = existing.toObject();
+
   // Transition the piece that was fulfilled for this order+product back to
   // Returned. Accepts both 'Sold' (modern terminal state from
   // shipPiecesForOrder — see INV-01 comment in Piece.js) and 'Shipped'
@@ -98,8 +211,9 @@ returnsRouter.post('/:id/received', asyncHandler(async (req, res) => {
   // Previously only matched 'Shipped', so refunds against modern orders
   // left the piece stuck at 'Sold' forever and never restocked.
   try {
-    const piece = await Piece.findOne({ oid: r.oid, pid: r.pid, status: { $in: ['Sold', 'Shipped', 'Packed'] } });
-    if (piece) {
+    const piece = targetPiece
+      || await Piece.findOne({ oid: r.oid, pid: r.pid, status: { $in: ['Sold', 'Shipped', 'Packed'] } });
+    if (piece && piece.status !== 'Returned') {
       const at = new Date().toISOString();
       const from = piece.status;
       piece.status = 'Returned'; piece.at = at;
@@ -107,7 +221,7 @@ returnsRouter.post('/:id/received', asyncHandler(async (req, res) => {
       await Movement.create({
         _id: `MV${Date.now()}${Math.floor(Math.random() * 1000)}`,
         code: piece._id, pid: piece.pid, vid: piece.vid,
-        from, to: 'Returned', note: `Return ${r._id} received`, oid: piece.oid, by: 'Store', at,
+        from, to: 'Returned', note: `Return ${r._id} received${pieceCode ? ' (scanned)' : ''}`, oid: piece.oid, by: 'Store', at,
       });
     }
   } catch (e) { /* non-fatal */ }

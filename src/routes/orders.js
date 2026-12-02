@@ -6,6 +6,8 @@ import { Singleton } from '../models/Singleton.js';
 import { crudRouter } from './_crud.js';
 import { asyncHandler } from '../middleware/asyncHandler.js';
 import { reservePiecesForOrder, releasePiecesForOrder, shipPiecesForOrder, expandItemsByQty } from './pieces.js';
+import { Piece } from '../models/Piece.js';
+import { Movement } from '../models/Movement.js';
 import { newForwardAwb } from '../awb.js';
 import { nextInvoiceNo, nextCnNo, formatInvoice, formatCreditNote } from '../invoicing.js';
 import { settingsReady } from '../validators.js';
@@ -383,6 +385,77 @@ ordersRouter.post('/:id/ndr', asyncHandler(async (req, res) => {
   } else {
     return res.status(400).json({ error: 'Unknown action' });
   }
+  res.json(o.toObject());
+}));
+
+// RTO-01: physical receipt of a Returned-to-origin parcel at the warehouse.
+// Optional pieceCode in the body identifies the exact piece that came back
+// (scanned at the drawer). Validates the piece belongs to this order,
+// transitions it current → Returned → In stock, logs Movements + a ShipEvent,
+// and stamps rtoReceivedAt. Idempotent: a second call on an already-received
+// RTO returns 409 rather than restocking twice.
+ordersRouter.post('/:id/rto-received', asyncHandler(async (req, res) => {
+  const o = await Order.findById(req.params.id);
+  if (!o) return res.status(404).json({ error: 'Order not found' });
+  if (o.status !== 'Returned to origin') {
+    return res.status(409).json({ error: `Order ${o._id} is ${o.status}, not Returned to origin` });
+  }
+  if (o.rtoReceivedAt) {
+    return res.status(409).json({ error: `Order ${o._id} was already marked RTO-received at ${o.rtoReceivedAt}` });
+  }
+
+  const rawCode = typeof req.body?.pieceCode === 'string' ? req.body.pieceCode.trim() : '';
+  const pieceCode = rawCode ? rawCode.toUpperCase() : null;
+
+  let targetPiece = null;
+  if (pieceCode) {
+    targetPiece = await Piece.findById(pieceCode);
+    if (!targetPiece) return res.status(404).json({ error: `Piece ${pieceCode} not found` });
+    if (targetPiece.oid !== o._id) {
+      return res.status(400).json({
+        error: `Piece ${pieceCode} does not belong to order ${o._id} (it was shipped on ${targetPiece.oid || 'no order'}).`,
+      });
+    }
+    if (!['Sold', 'Shipped', 'Packed', 'Returned'].includes(targetPiece.status)) {
+      return res.status(409).json({ error: `Piece ${pieceCode} is ${targetPiece.status} — expected one of Sold/Shipped/Packed.` });
+    }
+  }
+
+  try {
+    const piece = targetPiece
+      || await Piece.findOne({ oid: o._id, status: { $in: ['Sold', 'Shipped', 'Packed'] } });
+    if (piece) {
+      const at = new Date().toISOString();
+      // Bridge to Returned first if the piece is still on a shipment state,
+      // then to In stock — matches the audit trail pattern used by the
+      // return /refund route in [backend/src/routes/returns.js].
+      if (['Sold', 'Shipped', 'Packed'].includes(piece.status)) {
+        const from = piece.status;
+        piece.status = 'Returned'; piece.at = at;
+        await piece.save();
+        await Movement.create({
+          _id: `MV${Date.now()}${Math.floor(Math.random() * 1000)}R`,
+          code: piece._id, pid: piece.pid, vid: piece.vid,
+          from, to: 'Returned', note: `RTO parcel received for ${o._id}${pieceCode ? ' (scanned)' : ''}`, oid: o._id, by: 'Store', at,
+        });
+      }
+      const from2 = piece.status;
+      piece.status = 'In stock'; piece.oid = null; piece.at = at;
+      await piece.save();
+      await Movement.create({
+        _id: `MV${Date.now()}${Math.floor(Math.random() * 1000)}S`,
+        code: piece._id, pid: piece.pid, vid: piece.vid,
+        from: from2, to: 'In stock', note: `Inspected after RTO for ${o._id}, restocked`, oid: null, by: 'Store', at,
+      });
+    }
+  } catch (e) { /* non-fatal — order still marked received */ }
+
+  const receivedAt = new Date().toISOString();
+  o.rtoReceivedAt = receivedAt;
+  if (pieceCode) o.rtoPieceCode = pieceCode;
+  await o.save();
+  await logShip(o, 'RTO parcel received at warehouse', pieceCode ? { detail: `Piece ${pieceCode}` } : {});
+
   res.json(o.toObject());
 }));
 

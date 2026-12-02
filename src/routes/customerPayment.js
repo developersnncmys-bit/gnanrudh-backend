@@ -15,6 +15,7 @@ import { recomputeCustomer } from '../crm.js';
 import { config } from '../config.js';
 import { getRazorpay, verifyRazorpaySignature } from '../razorpay.js';
 import { Return } from '../models/Return.js';
+import { Review } from '../models/Review.js';
 import { checkReturnEligibility } from './returns.js';
 import { Coupon } from '../models/Coupon.js';
 import { validateCoupon } from '../coupons.js';
@@ -576,4 +577,65 @@ customerPaymentRouter.post('/payment/cancel', requireAuth, requireCustomer, asyn
   o.payment.status = 'Cancelled';
   await o.save();
   res.json({ ok: true });
+}));
+
+// ─── Reviews ──────────────────────────────────────────────────────────
+
+// POST /api/customer-auth/reviews
+// Body: { pid, rating, text, oid? }
+// Any signed-in customer can review any product they see — no order or
+// delivery check. Admin moderation (`status: 'Pending'`) is the only gate
+// before the review appears on the PDP. The `verified` flag is stamped
+// true only when the customer also sent a valid oid they own that
+// actually contains the product in a Delivered order; otherwise it's
+// false and the storefront simply doesn't show the "Verified" chip.
+// One review per (customer, product) pair — a second submission for the
+// same product returns 409 with the existing review so the UI can switch
+// the button to "You have already reviewed this".
+customerPaymentRouter.post('/reviews', requireAuth, requireCustomer, asyncHandler(async (req, res) => {
+  const body = req.body || {};
+  const pid = String(body.pid || '').trim();
+  const oidRaw = String(body.oid || '').trim();
+  const rating = Math.round(Number(body.rating) || 0);
+  const text = String(body.text || '').trim().slice(0, 2000);
+  if (!pid) return res.status(400).json({ error: 'pid is required' });
+  if (!(rating >= 1 && rating <= 5)) return res.status(400).json({ error: 'Rating must be between 1 and 5' });
+  const existing = await Review.findOne({ pid, cid: req.customer._id });
+  if (existing) return res.status(409).json({ error: 'You have already reviewed this product', review: existing.toObject() });
+  // Optional verified-buyer upgrade: if the client supplied an order id,
+  // only trust it (and stamp verified=true) when it actually belongs to
+  // this customer, contains the product, and is Delivered. A bogus or
+  // stale oid is silently dropped — the review still saves, just
+  // without the verified badge.
+  let verified = false;
+  let oid = null;
+  if (oidRaw) {
+    const o = await Order.findOne({ _id: oidRaw, cid: req.customer._id }).lean();
+    if (o && o.status === 'Delivered' && (o.items || []).some((it) => it.pid === pid)) {
+      verified = true;
+      oid = oidRaw;
+    }
+  }
+  const _id = `R${Date.now()}${Math.floor(Math.random() * 1000)}`;
+  const doc = await Review.create({
+    _id, pid, cid: req.customer._id, oid,
+    verified,
+    rating,
+    text,
+    at: new Date().toISOString(),
+    status: 'Pending',
+  });
+  res.status(201).json(doc.toObject());
+}));
+
+// GET /api/customer-auth/reviews/mine?pid=X
+// Lets the account UI tell a shopper whether they've already reviewed a
+// particular product, so the PDP can switch "Write a review" to "You
+// reviewed this" without requiring the full public reviews fetch.
+customerPaymentRouter.get('/reviews/mine', requireAuth, requireCustomer, asyncHandler(async (req, res) => {
+  const pid = String(req.query.pid || '').trim();
+  const filter = { cid: req.customer._id };
+  if (pid) filter.pid = pid;
+  const items = await Review.find(filter).sort({ at: -1 }).lean();
+  res.json({ items, total: items.length });
 }));

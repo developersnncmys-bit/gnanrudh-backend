@@ -10,6 +10,7 @@ import { Piece } from '../models/Piece.js';
 import { Singleton } from '../models/Singleton.js';
 import { Coupon } from '../models/Coupon.js';
 import { Customer } from '../models/Customer.js';
+import { Review } from '../models/Review.js';
 import { Article } from '../models/Article.js';
 import { validateCoupon } from '../coupons.js';
 import { asyncHandler } from '../middleware/asyncHandler.js';
@@ -216,6 +217,42 @@ publicRouter.get('/journal/:id', asyncHandler(async (req, res) => {
 // Single CMS page by exact name (e.g. "Privacy policy"). Substitutes policy
 // tokens from Settings — same behaviour as the admin GET — so the Returns
 // page stays in sync when the window or rules change. 404 when the page
+// Published customer reviews, grouped by product. The storefront's PDP
+// polls this to render the "Customer Reviews" block. Unpublished reviews
+// (Pending or Rejected by admin moderation) are NEVER returned — this
+// endpoint is the only reader for Review docs on the storefront side. We
+// join the Customer collection to attach a display name so the frontend
+// doesn't have to call a second endpoint; falls back to "Verified Buyer"
+// when the customer record isn't available.
+publicRouter.get('/reviews', asyncHandler(async (req, res) => {
+  const pid = String(req.query.pid || '').trim();
+  const filter = { status: 'Published' };
+  if (pid) filter.pid = pid;
+  const limit = Math.max(1, Math.min(100, Number(req.query.limit) || 50));
+  const skip = Math.max(0, Number(req.query.skip) || 0);
+  const items = await Review.find(filter).sort({ at: -1 }).skip(skip).limit(limit).lean();
+  // Attach the customer's display name for each review in a single
+  // batched lookup so a page with 50 reviews doesn't fan out to 50
+  // separate Customer finds.
+  const cids = [...new Set(items.map((r) => r.cid).filter(Boolean))];
+  const custs = cids.length ? await Customer.find({ _id: { $in: cids } }).select('_id name firstName').lean() : [];
+  const nameById = Object.fromEntries(custs.map((c) => [c._id, (c.name || c.firstName || '').trim()]));
+  const shaped = items.map((r) => ({
+    _id: r._id,
+    pid: r.pid,
+    rating: r.rating,
+    text: r.text,
+    at: r.at,
+    verified: Boolean(r.verified),
+    reply: r.reply || '',
+    // Admin-added reviews carry their own `authorName`; customer-written
+    // ones fall back to the Customer doc's name; final fallback is a
+    // neutral label so a review is never credited to a blank string.
+    name: (r.authorName && r.authorName.trim()) || nameById[r.cid] || 'Verified Buyer',
+  }));
+  res.json({ items: shaped, total: shaped.length, limit, skip });
+}));
+
 // Storefront reads the boutique address / phone / email from here so the
 // footer, invoices, Contact page, and any "visit us" block all stay in
 // sync with what the admin types into Settings → Store. No auth — the

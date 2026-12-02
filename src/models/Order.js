@@ -86,6 +86,13 @@ const OrderSchema = new mongoose.Schema({
   // RET-01: set when Shiprocket's Delivered webhook lands (or manual "mark delivered").
   // Returns compute eligibility from this + Settings.policy.window.
   deliveredAt: { type: String, default: null },
+  // RTO-01: physical warehouse processing of a returned-to-origin parcel.
+  // Set when the warehouse scans the piece back in. Decouples the Order's
+  // 'Returned to origin' status (parcel in transit back) from the actual
+  // receipt + restock event. `rtoPieceCode` is the barcode that was
+  // scanned, null when admin bypassed the scan via the fallback button.
+  rtoReceivedAt: { type: String, default: null },
+  rtoPieceCode: { type: String, default: null },
   // GST-05: B2B invoicing. When the shopper ticks "I need a GST invoice"
   // at checkout (or an admin fills it in on a walk-in order), the GSTIN
   // + business name + billing address land here. The invoice template

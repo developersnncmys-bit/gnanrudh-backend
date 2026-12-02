@@ -13,6 +13,11 @@ const ReviewSchema = new mongoose.Schema({
   at: String,
   status: { type: String, enum: ['Pending', 'Published', 'Rejected'], default: 'Pending', index: true },
   reply: { type: String, default: '' },
+  // Admin-entered display name for reviews the shop added on behalf of a
+  // customer who wrote in / phoned / Instagram DM'd. When present, the
+  // public reviews feed uses this instead of looking up the customer by
+  // cid — admin-added reviews don't need a Customer doc to render a name.
+  authorName: { type: String, default: '' },
 }, { timestamps: true, _id: false });
 
 export const Review = mongoose.model('Review', ReviewSchema);

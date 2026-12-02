@@ -79,4 +79,61 @@ reviewsRouter.post('/bulk/:action', asyncHandler(async (req, res) => {
   res.json({ ok: true });
 }));
 
+// Admin-authored review. The shop adds these on behalf of customers who
+// phoned / DM'd / walked in with feedback. No order verification —
+// admin is trusted. Defaults to Published so it lands on the PDP
+// immediately (the admin already "moderated" it by writing it). Stored
+// with `authorName` so the public feed shows the admin-chosen display
+// name without needing a Customer doc.
+reviewsRouter.post('/admin-create', asyncHandler(async (req, res) => {
+  const body = req.body || {};
+  const pid = String(body.pid || '').trim();
+  const rating = Math.round(Number(body.rating) || 0);
+  const text = String(body.text || '').trim().slice(0, 2000);
+  const name = String(body.name || '').trim().slice(0, 100);
+  const statusIn = String(body.status || 'Published').trim();
+  const status = ['Pending', 'Published', 'Rejected'].includes(statusIn) ? statusIn : 'Published';
+  if (!pid) return res.status(400).json({ error: 'pid is required' });
+  if (!(rating >= 1 && rating <= 5)) return res.status(400).json({ error: 'Rating must be between 1 and 5' });
+  const prod = await Product.findById(pid).select('_id').lean();
+  if (!prod) return res.status(400).json({ error: `Unknown product ${pid}` });
+  const _id = `R${Date.now()}${Math.floor(Math.random() * 1000)}`;
+  const doc = await Review.create({
+    _id, pid,
+    cid: null, oid: null,
+    verified: false,
+    authorName: name,
+    rating,
+    text,
+    at: new Date().toISOString(),
+    status,
+  });
+  if (status === 'Published') await recomputeProductRating(pid);
+  res.status(201).json(doc.toObject());
+}));
+
+// Hard delete a review (replaces the Reject flow in the admin UI).
+// Recomputes the product's aggregated rating so a deleted Published
+// review drops out of the average immediately.
+reviewsRouter.delete('/:id', asyncHandler(async (req, res) => {
+  const r = await Review.findById(req.params.id).lean();
+  if (!r) return res.status(404).json({ error: 'Review not found' });
+  await Review.deleteOne({ _id: req.params.id });
+  if (r.pid) await recomputeProductRating(r.pid);
+  res.json({ ok: true, deleted: req.params.id });
+}));
+
+// Bulk delete for the admin's "Delete selected" button on the Reviews
+// page. Same recompute pattern as the single delete above, batched per
+// affected product so we don't re-aggregate the same product twice.
+reviewsRouter.post('/bulk/delete', asyncHandler(async (req, res) => {
+  const { ids } = req.body;
+  if (!Array.isArray(ids) || !ids.length) return res.status(400).json({ error: 'ids[] required' });
+  const affected = await Review.find({ _id: { $in: ids } }).select('pid').lean();
+  const del = await Review.deleteMany({ _id: { $in: ids } });
+  const pids = [...new Set(affected.map((r) => r.pid).filter(Boolean))];
+  for (const pid of pids) await recomputeProductRating(pid);
+  res.json({ ok: true, deleted: del.deletedCount });
+}));
+
 reviewsRouter.use('/', base);
