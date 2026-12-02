@@ -2,17 +2,19 @@ import { Router } from 'express';
 import { HomeBanner } from '../models/HomeBanner.js';
 import { asyncHandler } from '../middleware/asyncHandler.js';
 
-// Admin router for the section banners. Two slots are admin-controlled:
+// Admin router for the section banners. Three slots are admin-controlled:
 //   - `bridal` — the Bridal Edit strip on the homepage (CraftStory.tsx).
 //   - `about`  — the hero at the top of the /about page (AboutFallback).
+//   - `story`  — the full-bleed background for the brand-story block at
+//                the bottom of the storefront home (BrandSeoBlock.tsx).
 // The Explore Collections strip on the homepage was reverted to a static
 // component (PromoBanner.tsx) and is not editable here. The enum below
-// hard-rejects anything other than these two slots so a tampered request
+// hard-rejects anything other than these slots so a tampered request
 // can't write a ghost row for a slot that nothing reads. Keyed by `slot`
 // instead of Mongo _id so the admin UI can PATCH by slot name directly —
 // mirrors how the frontend consumes it. Public read is exposed separately
 // in routes/public.js.
-const ALLOWED_SLOTS = new Set(['bridal', 'about']);
+const ALLOWED_SLOTS = new Set(['bridal', 'about', 'story']);
 export const homeBannersRouter = Router();
 
 // GET /api/home-banners — list both rows for the admin screen.

@@ -134,14 +134,32 @@ customerPaymentRouter.post('/orders', requireAuth, requireCustomer, asyncHandler
   }
 
   // GST — kept server-side so the Razorpay amount can't be short-charged
-  // by a tampered client. Must match the GST_RATE constant in
-  // CheckoutPopup.tsx (0.05 = 5%); changing this requires updating both.
-  // Tax is applied to (sub - discount + shipping), i.e. the amount the
-  // customer actually pays, matching the storefront's displayed total.
-  const GST_RATE = 0.05;
+  // by a tampered client. Per-line calc using each product's admin-set
+  // rate (Product drawer → GST panel → HSN + override); products without
+  // an explicit rate fall back to the storefront default of 5 %. Mirrors
+  // the per-line GST in CheckoutPopup.tsx so the frontend total and the
+  // Razorpay charge agree down to the paise. Any coupon discount is
+  // apportioned pro-rata by line value, exactly like the frontend.
+  // Shipping is taxed at the default rate.
+  const DEFAULT_GST_RATE = 0.05;
+  const discountRatio = sub > 0 ? discount / sub : 0;
+  let itemsTax = 0;
+  for (const l of lines) {
+    const p = byId.get(String(l.pid));
+    const rate = (typeof p?.gst === 'number' && Number.isFinite(p.gst))
+      ? p.gst / 100
+      : DEFAULT_GST_RATE;
+    const netLineTotal = l.price * l.qty * (1 - discountRatio);
+    itemsTax += netLineTotal * rate;
+  }
+  const shippingTax = shipping * DEFAULT_GST_RATE;
+  // Round to paise (2dp) so the amount sent to Razorpay — which charges
+  // in paise — is exact. Rounding to whole rupees here would strip the
+  // sub-rupee GST that the storefront shows the shopper (e.g. ₹1 × 2 %
+  // → ₹0.02) and Razorpay would then charge ₹1 while the UI said ₹1.02.
+  const tax = Math.round((itemsTax + shippingTax) * 100) / 100;
   const taxable = Math.max(0, sub - discount + shipping);
-  const tax = Math.round(taxable * GST_RATE);
-  const total = taxable + tax;
+  const total = Math.round((taxable + tax) * 100) / 100;
 
   // GST-05: pull the optional B2B invoicing fields and validate format
   // server-side. A tampered client that sends an invalid GSTIN is
