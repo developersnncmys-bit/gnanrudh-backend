@@ -485,6 +485,70 @@ ordersRouter.get('/stats/counts', asyncHandler(async (req, res) => {
   res.json({ pending, ndr });
 }));
 
+// Atomic allocation of the next admin-visible order id (GR<n>). The
+// admin used to compute this client-side from its local orders cache,
+// which raced under concurrent till + storefront traffic and produced
+// E11000 duplicate _id errors when two sessions arrived at the same
+// number. Backed by the shared `counters` Singleton the invoicing
+// module already uses, so the increment is atomic in MongoDB.
+//
+// First call ever (no counter field yet) seeds from the max of existing
+// GR-prefixed order ids so the sequence picks up where the legacy
+// client-side counter left off instead of resetting. Seeding is guarded
+// by a module-scoped promise so concurrent cold-start callers don't
+// each race a seed-write that could clobber a fresh increment.
+let orderIdSeedPromise = null;
+async function ensureOrderIdSeeded() {
+  if (orderIdSeedPromise) return orderIdSeedPromise;
+  orderIdSeedPromise = (async () => {
+    const existing = await Singleton.findOne(
+      { _id: 'counters' },
+      { 'data.order.num': 1 },
+    ).lean();
+    if (existing?.data?.order?.num) return;
+    const docs = await Order.find(
+      { _id: { $regex: '^GR\\d+$' } },
+      { _id: 1 },
+    ).lean();
+    let max = 10400;
+    for (const o of docs) {
+      const n = Number(String(o._id).slice(2));
+      if (Number.isFinite(n) && n > max) max = n;
+    }
+    await Singleton.updateOne(
+      { _id: 'counters' },
+      { $set: { 'data.order.num': max } },
+      { upsert: true },
+    );
+  })();
+  try {
+    await orderIdSeedPromise;
+  } catch (e) {
+    orderIdSeedPromise = null; // allow retry on next call
+    throw e;
+  }
+  return orderIdSeedPromise;
+}
+
+async function nextOrderId() {
+  await ensureOrderIdSeeded();
+  const updated = await Singleton.findByIdAndUpdate(
+    'counters',
+    { $inc: { 'data.order.num': 1 } },
+    { new: true, upsert: true },
+  ).lean();
+  return `GR${updated?.data?.order?.num}`;
+}
+
+// Admin UI allocates the id up-front so it can pre-reserve POS pieces
+// against the new order BEFORE the POST /orders write — otherwise the
+// backend reservation would claim a different in-stock piece of the
+// same vid and leave the scanned saree "Sold but orphaned".
+ordersRouter.post('/next-id', asyncHandler(async (_req, res) => {
+  const id = await nextOrderId();
+  res.json({ id });
+}));
+
 // INV-01: admin-created orders (phone-in, walk-in, manual entry) must
 // reserve pieces too, or the Inventory page's Reserved count and the
 // oversell guard both go stale. Mirrors the storefront flow in
@@ -492,12 +556,33 @@ ordersRouter.get('/stats/counts', asyncHandler(async (req, res) => {
 // order on shortage. Mounted BEFORE `base` so it wins the POST / match.
 ordersRouter.post('/', asyncHandler(async (req, res) => {
   const body = { ...req.body, items: expandItemsByQty(req.body?.items) };
+  // Server-side safety net for callers that didn't call /next-id (older
+  // clients, customer checkout). Keeps the GR counter authoritative.
+  if (!body._id) body._id = await nextOrderId();
   const order = await Order.create(body);
   try {
     await reservePiecesForOrder(order, { by: byFromReq(req) });
   } catch (e) {
-    await Order.deleteOne({ _id: order._id });
-    if (e.status === 409) return res.status(409).json({ error: 'Not enough stock to fulfil the order', details: e.details });
+    // Reservation failed — mark the order as failed and persist the
+    // reason so the admin can see what blocked it. We DO NOT delete the
+    // row: the audit trail matters (shortage reports, GR-number holes,
+    // debugging staff reports of "I tried to create an order and
+    // nothing happened"), and deleting DB records from server code is
+    // against the project's hard rule. The orders list should filter
+    // 'Reservation failed' out of dashboards / GSTR exports while still
+    // showing it on the Orders page so staff can retry or cancel.
+    order.status = 'Reservation failed';
+    if (e.status === 409) {
+      order.ndr = JSON.stringify({ reason: 'stock-shortage', at: new Date().toISOString(), details: e.details });
+      await order.save();
+      return res.status(409).json({
+        error: 'Not enough stock to fulfil the order',
+        details: e.details,
+        orderId: order._id,
+      });
+    }
+    order.ndr = JSON.stringify({ reason: 'server-error', at: new Date().toISOString(), message: e.message });
+    await order.save();
     throw e;
   }
   res.status(201).json(order.toObject());
