@@ -43,7 +43,7 @@ async function overlayLiveStock(products) {
 // anything above 100 is almost certainly a bug or a crawler fishing the
 // catalogue — clamp hard.
 const PUBLIC_PAGE_DEFAULT = 24;
-const PUBLIC_PAGE_MAX = 100;
+const PUBLIC_PAGE_MAX = 500;
 function parsePublicPaging(query) {
   let limit = Number(query.limit);
   if (!Number.isFinite(limit) || limit <= 0) limit = PUBLIC_PAGE_DEFAULT;

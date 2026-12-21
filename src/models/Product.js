@@ -22,6 +22,7 @@ const ProductSchema = new mongoose.Schema({
   name: { type: String, required: true },
   price: { type: Number, required: true, validate: positivePriceValidator },
   compareAt: { type: Number, default: null, validate: { validator: compareAtValidator, message: 'Compare-at price must be greater than price.' } },
+  extraDiscount: { type: Number, default: 0, min: 0, max: 100 },
   variants: { type: [VariantSchema], default: [] },
   hex: String,
   zariHex: String,
